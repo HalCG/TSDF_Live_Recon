@@ -1,0 +1,75 @@
+// =============================================================================
+// 边扫：Skoltech3D 粉吉他（较大物体）+ 结构光深度 + 帧间 ICP
+//
+// 数据：彩图 tis_right + RangeVision Spectrum 结构光深度（投影到彩相机）
+// 标定：data/sk3d/pink_guitar/calib.json
+// =============================================================================
+{
+  "dataset_dir": "data/sk3d/pink_guitar",
+  "pose_source": "slam",
+  "playback_fps": 8.0,
+  "window_title": "TSDF Live Scan (SK3D pink_guitar / F2F gated)",
+  "window_width": 1280,
+  "window_height": 800,
+  "scan_frame_delay_sec": 0.0,
+  "view_mode": "free",
+
+  "intrinsics": {
+    "width": 1184,
+    "height": 976,
+    "fx": 1158.278,
+    "fy": 1159.390,
+    "cx": 589.342,
+    "cy": 489.379
+  },
+
+  "fusion": {
+    "voxel_length": 0.005,
+    "sdf_trunc": 0.02,
+    "depth_scale": 1000.0,
+    "depth_trunc": 1.2,
+    "preview_every_n": 3,
+    "preview_mesh_every_n": 0,
+    "preview_depth_stride": 2,
+    "preview_fused_stride": 1,
+    "integrate_color": false,
+    "volume_min_x": -0.20,
+    "volume_min_y": -0.08,
+    "volume_min_z": 0.45,
+    "volume_max_x": 0.18,
+    "volume_max_y": 0.28,
+    "volume_max_z": 0.95
+  },
+
+  "slam": {
+    "enabled": true,
+    "backend": "frame_to_frame_icp",
+    "max_corr_dist": 0.08,
+    "min_correspondences": 40,
+    "min_inlier_ratio": 0.22,
+    "max_rmse": 0.03,
+    "max_step_trans": 0.12,
+    "max_step_rot_deg": 14.0,
+    "backproject_stride": 3,
+    "icp_iterations": 6,
+    "max_icp_points": 1800,
+    "nn_backend": "voxel_hash",
+    "icp_omp": true,
+    "global_ba": {
+      "enabled": false,
+      "trigger": "on_scan_end",
+      "reintegrate_tsdf": true
+    }
+  },
+
+  "post": {
+    "remove_degenerate": true,
+    "compute_normals": true,
+    "simplify": false,
+    "export_mesh": false,
+    "export_preview": false,
+    "out_mesh": "out/recon_live_sk3d_guitar.ply",
+    "out_preview_cloud": "out/fusion_preview_sk3d_guitar.ply",
+    "mesh_backend": "marching_cubes"
+  }
+}

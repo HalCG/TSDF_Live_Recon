@@ -1,0 +1,205 @@
+# 边扫性能优化报告：方案、开关与实测数据
+
+**TSDF_Live_Recon** 手持结构光路径（帧间 ICP + TSDF + 预览）的**优化思路、配置开关、对照实测**集中在本文。  
+场景尺度 / 体积盒 / 门控调参见 [tuning-scene-params.md](tuning-scene-params.md)。
+
+**实测环境（下文表格统一）**：MinGW Release · SK3D `pink_guitar` 60 帧 · `playback_fps=0` · `TSDF_AUTO_EXIT=1`。
+
+---
+
+## 0. 一页结论
+
+| 已做 | 效果（相对基线） | 产品建议 |
+|------|------------------|----------|
+| 抽稀（stride / max_pts / iters） | 把 ICP 从「秒级」压到可交互 | **主手段**；当前 live≈1800 点、stride=3、iters=6 |
+| `nn_backend=voxel_hash` | ~1.8k 点几乎打平 brute；~12k 点约快 10% | 默认开；密点更值 |
+| `icp_omp=true`（4 线程） | align 约 **2.4×**；墙钟约 **1.6×** | **默认开**；对照用 `false` |
+| 体积盒 / UI stride / 不写盘 / Integrate OpenMP | 减融合与 UI 成本 | 已用于 live |
+
+**未做（下一档）**：投影 ICP / 点到平面 → 金字塔 ICP → 稀疏 TSDF 体积 / GPU → 异步 I/O。
+
+跑完看控制台 `[Perf]`，并写 `out/perf_<nn>_omp0|1.txt`。
+
+---
+
+## 1. 流水线热点
+
+```
+读帧 → 反投影 → 帧间 ICP → 门控 → TSDF Integrate →（可选）UI 提点
+```
+
+结束：`ExtractPointCloud` / Marching Cubes → 可选写盘。
+
+| 阶段 | 复杂度 | 说明 |
+|------|--------|------|
+| **帧间 ICP** | 点数 × 迭代 × 近邻查询 | 曾是主热点；抽稀 + 哈希 + OMP 后可交互 |
+| TSDF Integrate | 视锥体素数 × 帧数 | 盒大/体素细变慢；外层 z 已 OpenMP |
+| UI 提点 | 与 preview stride 成反比 | 只影响流畅度 |
+| 终稿 MC | 体积规模 | 只做一次；边扫勿每帧构网 |
+
+---
+
+## 2. 已实现方案（怎么做的）
+
+实现：`src/slam_pose_provider.cpp`（`BackProject` / `AlignClouds`）、`include/tsdf_recon/voxel_hash_nn.hpp`。
+
+### 2.1 减点数（产品主加速）
+
+| 参数 | 作用 | live 当前 |
+|------|------|-----------|
+| `backproject_stride` | 深度每隔 stride 像素投一点 | **3** |
+| `max_icp_points` | ICP 前均匀截到上限 | **1800**（代码默认 2000） |
+| `icp_iterations` | ICP 轮数 | **6**（代码默认 8） |
+
+量级直觉：
+
+| 设定 | 约略工作量 |
+|------|------------|
+| 暴力 N≈M≈1e4，iters=10 | ~1e9 距离比较 |
+| 抽稀 ~1800，iters=6 | ~2e7 |
+| 同上 + 哈希邻域 | 再降（密点更明显） |
+
+### 2.2 最近邻：`nn_backend`
+
+| 值 | 含义 |
+|----|------|
+| `voxel_hash`（默认） | 目标云建哈希，`cell=max_corr`，查 3×3×3 邻桶 |
+| `brute` | 每源点扫全部目标（对照） |
+
+哈希只建一次；语义与「`max_corr` 内最近点」一致，门控不用改。
+
+### 2.3 ICP 内层并行：`icp_omp`
+
+| 值 | 含义 |
+|----|------|
+| `true`（默认） | OpenMP 并行找对应 → per-point 缓冲 → 串行归约；刚体求解串行 |
+| `false` | 全程串行对照 |
+
+与 `nn_backend` **正交**，可组合对比。
+
+### 2.4 非 ICP 侧
+
+| 手段 | 配置 |
+|------|------|
+| UI 青/橙抽稀 | `preview_depth_stride` / `preview_fused_stride` |
+| 边扫不构网 | `preview_mesh_every_n=0` |
+| 体积收紧 | `fusion.volume_*` |
+| 体素略粗 | `voxel_length` / `sdf_trunc≈3～4×voxel` |
+| Integrate 并行 | OpenMP（`tsdf_fusion.cpp`） |
+| 终稿不写盘 | `export_mesh` / `export_preview` = false |
+
+---
+
+## 3. 实测数据
+
+### 3.1 `brute` vs `voxel_hash`（钉死 `icp_omp=false`）
+
+**默认档**（与旧 live 点数同：stride=3，max=1800，iters=6）
+
+| 指标 | brute | voxel_hash |
+|------|------:|-----------:|
+| align 平均 ms | **75.6** | **76.6** |
+| align 合计 ms | 4461 | 4517 |
+| 墙钟 wall_ms | 6621 | 6704 |
+| accepted / rejected | 60 / 0 | 60 / 0 |
+| 网格 verts / tris | 5256 / 9950 | 同左 |
+
+→ ~1.8k 点几乎打平；产品路径主要靠抽稀。
+
+**密点档**（stride=1，max=12000；末帧约 12.6k/13.0k）
+
+| 指标 | brute | voxel_hash |
+|------|------:|-----------:|
+| align 平均 ms | **2697** | **2427** |
+| align 合计 ms | 159114 | 143195 |
+| 墙钟 wall_ms | 161016 | 145019 |
+| accepted / rejected | 60 / 0 | 60 / 0 |
+| 网格 verts / tris | 4878 / 9197 | 同左 |
+
+→ 哈希约 **快 10%**；质量一致。
+
+配置：`bench_nn_brute.json` / `bench_nn_voxel_hash.json`（及 `*_dense`）。  
+旧结果文件：`out/perf_nn_*_default.txt`、`out/perf_nn_*_dense.txt`。
+
+### 3.2 `icp_omp=0` vs `1`（钉死 `nn_backend=voxel_hash`，默认点数档）
+
+| 指标 | omp0 串行 | omp1（4 线程） |
+|------|----------:|---------------:|
+| align 平均 ms | **77.0** | **31.7** |
+| align 合计 ms | 4541 | 1871 |
+| 墙钟 wall_ms | 6865 | 4206 |
+| accepted / rejected | 60 / 0 | 60 / 0 |
+| 网格 verts / tris | 5256 / 9950 | 同左 |
+
+→ align 约 **2.4×**；墙钟约 **1.6×**（还含 Integrate/UI/构网）。
+
+配置：`bench_icp_omp0.json` / `bench_icp_omp1.json`。  
+结果：`out/perf_voxel_hash_omp0.txt` / `out/perf_voxel_hash_omp1.txt`。
+
+### 3.3 怎么读
+
+1. **质量**：同参下 accept/reject、网格规模一致 → 优化未改 ICP 语义。  
+2. **NN**：1.8k 点哈希收益小；点数上去才拉开。  
+3. **OMP**：同点数档收益明显，是当前默认该开的原因。  
+4. 对比时一次只动一个开关（NN 对照钉 `icp_omp=false`；OMP 对照钉 `voxel_hash`）。
+
+---
+
+## 4. 当前 live 配置速查
+
+`configs/live_scan.json`（性能相关）：
+
+```json
+"slam": {
+  "backproject_stride": 3,
+  "icp_iterations": 6,
+  "max_icp_points": 1800,
+  "nn_backend": "voxel_hash",
+  "icp_omp": true
+},
+"fusion": {
+  "preview_depth_stride": 2,
+  "preview_fused_stride": 1,
+  "voxel_length": 0.005,
+  "sdf_trunc": 0.02
+},
+"post": {
+  "export_mesh": false,
+  "export_preview": false
+}
+```
+
+质量回退：先加 `max_icp_points` / `icp_iterations`，再减 `backproject_stride`。
+
+---
+
+## 5. 复跑对照
+
+```powershell
+$env:TSDF_AUTO_EXIT = "1"
+# NN
+.\build-mingw\tsdf_scan_app.exe .\configs\bench_nn_brute.json
+.\build-mingw\tsdf_scan_app.exe .\configs\bench_nn_voxel_hash.json
+.\build-mingw\tsdf_scan_app.exe .\configs\bench_nn_brute_dense.json
+.\build-mingw\tsdf_scan_app.exe .\configs\bench_nn_voxel_hash_dense.json
+# OMP
+.\build-mingw\tsdf_scan_app.exe .\configs\bench_icp_omp0.json
+.\build-mingw\tsdf_scan_app.exe .\configs\bench_icp_omp1.json
+```
+
+---
+
+## 6. 后续方案（未做）
+
+| 优先级 | 方向 | 说明 |
+|--------|------|------|
+| 高 | 投影 ICP / 点到平面 | 深度图投影找对应；稠密深度、小运动 |
+| 中 | 金字塔 ICP | 粗对齐 + 细收敛 |
+| 中 | 稀疏 TSDF 体积 | 大场景省内存与 Integrate |
+| 低 | GPU 积分 / 构网 | 实时预览网格 |
+| 低 | 异步读帧 / 采集解耦 | 系统层 |
+| 微 | SIMD / SoA | 排在算法之后 |
+
+**不建议当加速**：乱加 `playback_fps`；边扫每帧 MC；把门控松到几乎不拒。
+
+经验顺序：选对物体尺度 → 体积盒罩住 → 抽稀+哈希+OMP 可跑 → 门控微调 → 投影 ICP / GPU。

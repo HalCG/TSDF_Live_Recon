@@ -1,0 +1,13 @@
+# Toolchain for C:/Users/lee/Downloads/w64devkit (MinGW-w64 GCC)
+set(W64DEVKIT_ROOT "C:/Users/lee/Downloads/w64devkit" CACHE PATH "w64devkit root")
+
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_C_COMPILER   "${W64DEVKIT_ROOT}/bin/gcc.exe")
+set(CMAKE_CXX_COMPILER "${W64DEVKIT_ROOT}/bin/g++.exe")
+set(CMAKE_RC_COMPILER  "${W64DEVKIT_ROOT}/bin/windres.exe")
+set(CMAKE_MAKE_PROGRAM "${W64DEVKIT_ROOT}/bin/ninja.exe" CACHE FILEPATH "" FORCE)
+
+set(CMAKE_FIND_ROOT_PATH "${W64DEVKIT_ROOT}")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY BOTH)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE BOTH)

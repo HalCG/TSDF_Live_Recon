@@ -1,0 +1,35 @@
+# 构建产物
+build/
+build-mingw/
+cmake-build-*/
+out/
+*.user
+*.log
+build-mingw-log.txt
+
+# 生成/下载的大数据（逻辑与脚本入库；原始数据与生成序列不入库）
+data/generated/
+data/tum/
+data/tum_raw/
+data/sk3d/
+data/sk3d_raw/
+data/bundlefusion/
+data/bundlefusion_raw/
+
+# IDE / 编辑器
+.vs/
+.idea/
+.cursor/
+
+# 网格导出（本地跑出来的）
+*.ply
+*.obj
+*.stl
+
+# Open3D 仅本地参考阅读，不入库（体积大；运行时不链接）
+third_party/Open3D/
+third_party/Open3D-*/
+third_party/open3d-build-mingw/
+third_party/open3d-install/
+third_party/*.zip
+third_party/*.log

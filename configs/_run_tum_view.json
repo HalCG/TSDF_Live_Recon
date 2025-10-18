@@ -1,0 +1,42 @@
+{
+  "dataset_dir": "data/tum/fr1_xyz",
+  "playback_fps": 8.0,
+  "window_title": "TSDF Live Scan — TUM (no mid-scan mesh)",
+  "window_width": 1280,
+  "window_height": 800,
+  "scan_frame_delay_sec": 0.0,
+  "view_mode": "follow",
+  "fusion": {
+    "voxel_length": 0.01,
+    "sdf_trunc": 0.04,
+    "depth_scale": 5000.0,
+    "depth_trunc": 3.5,
+    "preview_every_n": 5,
+    "preview_mesh_every_n": 0,
+    "integrate_color": false,
+    "volume_min_x": -0.5,
+    "volume_min_y": -0.5,
+    "volume_min_z": -0.2,
+    "volume_max_x": 3.0,
+    "volume_max_y": 2.5,
+    "volume_max_z": 3.5
+  },
+  "slam": {
+    "enabled": true,
+    "backend": "frame_to_frame_icp",
+    "max_depth_diff": 0.07,
+    "global_ba": {
+      "enabled": false,
+      "trigger": "on_scan_end",
+      "reintegrate_tsdf": true
+    }
+  },
+  "post": {
+    "remove_degenerate": true,
+    "compute_normals": true,
+    "simplify": false,
+    "out_mesh": "out/recon_live_tum_view.ply",
+    "out_preview_cloud": "out/fusion_preview_live_tum_view.ply",
+    "mesh_backend": "marching_cubes"
+  }
+}
