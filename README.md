@@ -69,6 +69,7 @@ dataset/
 | 数据集 | 说明 |
 |--------|------|
 | **[BundleFusion](https://graphics.stanford.edu/projects/bundlefusion/)** | Structure.io + iPad 彩相机；`info.txt` 含内外参；单序列约 0.5–1.1GB。**首选** |
+| **[Skoltech3D](https://skoltech3d.appliedai.tech/)** | 工业 RGB + RangeVision 结构光深度 + 标定；本仓库用 `pink_guitar` 等。来源与 zip 清单见 [data/sk3d_raw/SOURCE.md](data/sk3d_raw/SOURCE.md) |
 | TUM fr1_xyz | Kinect 类 RGB-D，**非**结构光；可作「真深度 + 定时喂 + SLAM」联调 |
 
 ### BundleFusion → 本仓库
@@ -82,7 +83,20 @@ dataset/
   --max-frames 150 --stride 2
 ```
 
-默认配置 `configs/live_scan.json` 的 `dataset_dir` 指向 `data/bundlefusion/office0_clip`。
+默认配置 `configs/live_scan.json` 的 `dataset_dir` 指向 `data/sk3d/pink_guitar`（由 SK3D 转换）。
+
+### Skoltech3D → 本仓库
+
+原始包下载与文件名见 [data/sk3d_raw/SOURCE.md](data/sk3d_raw/SOURCE.md)。放到 `data/sk3d_raw/` 后：
+
+```powershell
+& "C:\Users\lee\Downloads\pyvtk\python.exe" scripts\convert_sk3d_to_dataset.py `
+  --raw-dir data\sk3d_raw `
+  --sk3d-root data\sk3d_raw\extracted `
+  --scene pink_guitar `
+  --out data\sk3d\pink_guitar `
+  --max-frames 100 --stride 1 --scale 0.25
+```
 
 ### TUM 联调（可选）
 

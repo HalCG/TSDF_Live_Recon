@@ -3,6 +3,11 @@
 """
 将 Skoltech3D 单物体场景转为本仓库 Dataset 目录格式。
 
+数据来源（下载地址、本仓库用到的 zip 列表）：
+  data/sk3d_raw/SOURCE.md
+  https://skoltech3d.appliedai.tech/
+  https://github.com/Skoltech-3D/sk3d_data
+
 默认组合（贴合「结构光深度 + 彩图 + 标定」）：
   - 彩色：tis_right RGB（选取一种光照）
   - 深度：RangeVision Spectrum 结构光扫描投影到 tis_right 的深度图

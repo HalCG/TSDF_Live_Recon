@@ -12,7 +12,8 @@ data/generated/
 data/tum/
 data/tum_raw/
 data/sk3d/
-data/sk3d_raw/
+data/sk3d_raw/*
+!data/sk3d_raw/SOURCE.md
 data/bundlefusion/
 data/bundlefusion_raw/
 
