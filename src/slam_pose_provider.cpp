@@ -1,10 +1,12 @@
 // =============================================================================
 // 帧间 ICP + 丢帧后 Δ 外推初值 + 恢复时加严门控（防误 ACCEPT 带歪后续融合）
+// icp_mode: nn_point（3D NN + 点到点）| projective_plane（投影对应 + 点到平面）
 // =============================================================================
 
 #include "tsdf_recon/slam_pose_provider.hpp"
 #include "tsdf_recon/voxel_hash_nn.hpp"
 
+#include <Eigen/Cholesky>
 #include <Eigen/Geometry>
 #include <Eigen/SVD>
 
@@ -54,6 +56,46 @@ Eigen::Matrix4d RigidFromCorrespondences(const std::vector<Eigen::Vector3f>& a,
   return T;
 }
 
+// 点到平面增量：对当前 T 求小运动 (ω, υ)，使 n·(ω×p_t + υ) ≈ n·(q - p_t)
+Eigen::Matrix4d PointToPlaneDelta(const std::vector<Eigen::Vector3f>& p_t,
+                                  const std::vector<Eigen::Vector3f>& q,
+                                  const std::vector<Eigen::Vector3f>& n) {
+  Eigen::Matrix4d dT = Eigen::Matrix4d::Identity();
+  if (p_t.size() < 16 || p_t.size() != q.size() || p_t.size() != n.size()) {
+    return dT;
+  }
+  Eigen::Matrix<double, 6, 6> AtA = Eigen::Matrix<double, 6, 6>::Zero();
+  Eigen::Matrix<double, 6, 1> Atb = Eigen::Matrix<double, 6, 1>::Zero();
+  for (size_t i = 0; i < p_t.size(); ++i) {
+    const Eigen::Vector3d nn = n[i].cast<double>();
+    const Eigen::Vector3d pp = p_t[i].cast<double>();
+    const Eigen::Vector3d qq = q[i].cast<double>();
+    if (nn.squaredNorm() < 1e-12) continue;
+    Eigen::Matrix<double, 6, 1> J;
+    const Eigen::Vector3d c = pp.cross(nn);
+    J << c.x(), c.y(), c.z(), nn.x(), nn.y(), nn.z();
+    const double r = nn.dot(qq - pp);
+    AtA += J * J.transpose();
+    Atb += J * r;
+  }
+  AtA.diagonal().array() += 1e-6;
+  const Eigen::Matrix<double, 6, 1> x = AtA.ldlt().solve(Atb);
+  const Eigen::Vector3d w = x.head<3>();
+  const Eigen::Vector3d v = x.tail<3>();
+  const double ang = w.norm();
+  Eigen::Matrix3d dR = Eigen::Matrix3d::Identity();
+  if (ang > 1e-12) {
+    dR = Eigen::AngleAxisd(ang, w / ang).toRotationMatrix();
+  }
+  dT.block<3, 3>(0, 0) = dR;
+  dT.block<3, 1>(0, 3) = v;
+  return dT;
+}
+
+bool IsProjectivePlane(const std::string& mode) {
+  return mode == "projective_plane" || mode == "proj_plane";
+}
+
 }  // namespace
 
 Eigen::Matrix4d SlamPoseProvider::RepeatDelta(const Eigen::Matrix4d& delta, int times) {
@@ -81,9 +123,92 @@ SlamPoseProvider::SlamPoseProvider(const SlamConfig& cfg,
       depth_scale_(depth_scale),
       depth_trunc_(depth_trunc) {}
 
+void SlamPoseProvider::ClearKeyframeMaps() {
+  keyframe_depth_ = ImageU16{};
+  kf_w_ = kf_h_ = 0;
+  kf_valid_count_ = 0;
+  keyframe_vertex_.clear();
+  keyframe_normal_.clear();
+  keyframe_valid_.clear();
+}
+
+void SlamPoseProvider::BuildKeyframeMaps(const ImageU16& depth) {
+  kf_w_ = depth.width;
+  kf_h_ = depth.height;
+  const size_t n = static_cast<size_t>(kf_w_ * kf_h_);
+  keyframe_vertex_.assign(n, Eigen::Vector3f::Zero());
+  keyframe_normal_.assign(n, Eigen::Vector3f::Zero());
+  keyframe_valid_.assign(n, 0);
+
+  const float scale = static_cast<float>(depth_scale_);
+  const float z_max = static_cast<float>(depth_trunc_);
+  const float fx = static_cast<float>(intrinsics_.fx);
+  const float fy = static_cast<float>(intrinsics_.fy);
+  const float cx = static_cast<float>(intrinsics_.cx);
+  const float cy = static_cast<float>(intrinsics_.cy);
+
+  auto backproj = [&](int u, int v, Eigen::Vector3f& out) -> bool {
+    if (u < 0 || v < 0 || u >= kf_w_ || v >= kf_h_) return false;
+    const uint16_t d = depth.At(u, v);
+    if (!d) return false;
+    const float z = static_cast<float>(d) / scale;
+    if (z < 0.08f || z > z_max) return false;
+    out = Eigen::Vector3f((u - cx) / fx * z, (v - cy) / fy * z, z);
+    return true;
+  };
+
+  kf_valid_count_ = 0;
+  for (int v = 0; v < kf_h_; ++v) {
+    for (int u = 0; u < kf_w_; ++u) {
+      Eigen::Vector3f p;
+      if (!backproj(u, v, p)) continue;
+      const size_t idx = static_cast<size_t>(v * kf_w_ + u);
+      keyframe_vertex_[idx] = p;
+      keyframe_valid_[idx] = 1;
+      ++kf_valid_count_;
+    }
+  }
+
+  for (int v = 1; v < kf_h_ - 1; ++v) {
+    for (int u = 1; u < kf_w_ - 1; ++u) {
+      const size_t idx = static_cast<size_t>(v * kf_w_ + u);
+      if (!keyframe_valid_[idx]) continue;
+      const size_t il = static_cast<size_t>(v * kf_w_ + (u - 1));
+      const size_t ir = static_cast<size_t>(v * kf_w_ + (u + 1));
+      const size_t iu = static_cast<size_t>((v - 1) * kf_w_ + u);
+      const size_t id = static_cast<size_t>((v + 1) * kf_w_ + u);
+      if (!keyframe_valid_[il] || !keyframe_valid_[ir] || !keyframe_valid_[iu] ||
+          !keyframe_valid_[id]) {
+        continue;
+      }
+      const Eigen::Vector3f dx = keyframe_vertex_[ir] - keyframe_vertex_[il];
+      const Eigen::Vector3f dy = keyframe_vertex_[id] - keyframe_vertex_[iu];
+      Eigen::Vector3f n = dx.cross(dy);
+      if (n.squaredNorm() < 1e-12f) continue;
+      n.normalize();
+      // 相机看向 +Z，法向朝向相机（与深度面一致）
+      if (n.z() > 0.f) n = -n;
+      keyframe_normal_[idx] = n;
+    }
+  }
+}
+
+void SlamPoseProvider::SetKeyframe(const FramePacket& frame, PointCloud cloud) {
+  keyframe_cloud_ = std::move(cloud);
+  keyframe_depth_ = frame.depth;
+  if (IsProjectivePlane(cfg_.icp_mode)) {
+    BuildKeyframeMaps(keyframe_depth_);
+  } else {
+    ClearKeyframeMaps();
+    // 仍保留深度副本，便于运行中切换对照（体积可忽略）
+    keyframe_depth_ = frame.depth;
+  }
+}
+
 void SlamPoseProvider::Reset() {
   has_keyframe_ = false;
   keyframe_cloud_.Clear();
+  ClearKeyframeMaps();
   keyframe_c2w_ = Eigen::Matrix4d::Identity();
   last_delta_ = Eigen::Matrix4d::Identity();
   current_c2w_ = Eigen::Matrix4d::Identity();
@@ -99,6 +224,9 @@ void SlamPoseProvider::Reset() {
 }
 
 std::string SlamPoseProvider::PerfFileTag() const {
+  if (IsProjectivePlane(cfg_.icp_mode)) {
+    return std::string("proj_plane") + (cfg_.icp_omp ? "_omp1" : "_omp0");
+  }
   return cfg_.nn_backend + (cfg_.icp_omp ? "_omp1" : "_omp0");
 }
 
@@ -110,7 +238,8 @@ std::string SlamPoseProvider::FormatPerfSummary() const {
   omp_threads = 0;  // 编译未开 OpenMP
 #endif
   std::ostringstream os;
-  os << "nn_backend=" << cfg_.nn_backend
+  os << "icp_mode=" << cfg_.icp_mode
+     << "  nn_backend=" << cfg_.nn_backend
      << "  icp_omp=" << (cfg_.icp_omp ? "1" : "0")
      << "  omp_threads=" << omp_threads
      << "  align_calls=" << align_calls_
@@ -150,30 +279,17 @@ PointCloud SlamPoseProvider::BackProject(const FramePacket& frame) const {
   return cloud;
 }
 
-bool SlamPoseProvider::AlignClouds(const PointCloud& src,
-                                   const PointCloud& dst,
-                                   const Eigen::Matrix4d& T_init,
-                                   Eigen::Matrix4d& T_out,
-                                   int& corr_out,
-                                   float& inlier_ratio_out,
-                                   float& rmse_out) const {
-  using clock = std::chrono::steady_clock;
-  const auto t0 = clock::now();
-
-  auto finish_timing = [&]() {
-    const double ms =
-        std::chrono::duration<double, std::milli>(clock::now() - t0).count();
-    ++align_calls_;
-    align_ms_total_ += ms;
-    if (ms > align_ms_max_) align_ms_max_ = ms;
-    if (ms < align_ms_min_) align_ms_min_ = ms;
-  };
-
+bool SlamPoseProvider::AlignNnPoint(const PointCloud& src,
+                                    const PointCloud& dst,
+                                    const Eigen::Matrix4d& T_init,
+                                    Eigen::Matrix4d& T_out,
+                                    int& corr_out,
+                                    float& inlier_ratio_out,
+                                    float& rmse_out) const {
   if (src.points.size() < 40 || dst.points.size() < 40) {
     corr_out = 0;
     inlier_ratio_out = 0.f;
     rmse_out = 1e3f;
-    finish_timing();
     return false;
   }
 
@@ -201,7 +317,6 @@ bool SlamPoseProvider::AlignClouds(const PointCloud& src,
     corr_out = 0;
     inlier_ratio_out = 0.f;
     rmse_out = 1e3f;
-    finish_timing();
     return false;
   }
 
@@ -229,7 +344,6 @@ bool SlamPoseProvider::AlignClouds(const PointCloud& src,
   const bool use_omp = cfg_.icp_omp;
   const int n_src = static_cast<int>(src_pts.size());
 
-  // 并行找对应：先写 per-point 缓冲，再串行归约（刚体求解仍串行）
   auto collect_corrs = [&](const Eigen::Matrix3f& R, const Eigen::Vector3f& t,
                            std::vector<Eigen::Vector3f>& a,
                            std::vector<Eigen::Vector3f>& b, double& sum_e2,
@@ -312,8 +426,188 @@ bool SlamPoseProvider::AlignClouds(const PointCloud& src,
   }
 
   T_out = T;
-  finish_timing();
   return corr_out >= 30;
+}
+
+bool SlamPoseProvider::AlignProjectivePlane(const PointCloud& src,
+                                            const Eigen::Matrix4d& T_init,
+                                            Eigen::Matrix4d& T_out,
+                                            int& corr_out,
+                                            float& inlier_ratio_out,
+                                            float& rmse_out) const {
+  if (src.points.size() < 40 || kf_w_ <= 2 || kf_h_ <= 2 ||
+      keyframe_valid_.size() != static_cast<size_t>(kf_w_ * kf_h_)) {
+    corr_out = 0;
+    inlier_ratio_out = 0.f;
+    rmse_out = 1e3f;
+    return false;
+  }
+
+  const float max_corr = static_cast<float>(cfg_.max_corr_dist);
+  const float max_corr2 = max_corr * max_corr;
+  const float max_dz = max_corr;
+  const int icp_iters = std::max(1, cfg_.icp_iterations);
+  const size_t max_pts = static_cast<size_t>(std::max(200, cfg_.max_icp_points));
+
+  std::vector<Eigen::Vector3f> src_pts;
+  {
+    const size_t step = std::max<size_t>(1, src.points.size() / max_pts);
+    src_pts.reserve((src.points.size() + step - 1) / step);
+    for (size_t i = 0; i < src.points.size(); i += step) {
+      src_pts.push_back(src.points[i]);
+    }
+  }
+  last_icp_src_pts_ = src_pts.size();
+  last_icp_dst_pts_ = kf_valid_count_;
+  if (src_pts.size() < 40) {
+    corr_out = 0;
+    inlier_ratio_out = 0.f;
+    rmse_out = 1e3f;
+    return false;
+  }
+
+  const float fx = static_cast<float>(intrinsics_.fx);
+  const float fy = static_cast<float>(intrinsics_.fy);
+  const float cx = static_cast<float>(intrinsics_.cx);
+  const float cy = static_cast<float>(intrinsics_.cy);
+  const bool use_omp = cfg_.icp_omp;
+  const int n_src = static_cast<int>(src_pts.size());
+
+  auto collect_corrs = [&](const Eigen::Matrix3f& R, const Eigen::Vector3f& t,
+                           std::vector<Eigen::Vector3f>& p_t,
+                           std::vector<Eigen::Vector3f>& q,
+                           std::vector<Eigen::Vector3f>& n, double& sum_e2,
+                           int& attempts) {
+    std::vector<char> hit(static_cast<size_t>(n_src), 0);
+    std::vector<Eigen::Vector3f> pbuf(static_cast<size_t>(n_src));
+    std::vector<Eigen::Vector3f> qbuf(static_cast<size_t>(n_src));
+    std::vector<Eigen::Vector3f> nbuf(static_cast<size_t>(n_src));
+    std::vector<float> e2s(static_cast<size_t>(n_src), 0.f);
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (use_omp)
+#endif
+    for (int i = 0; i < n_src; ++i) {
+      const Eigen::Vector3f pt = R * src_pts[static_cast<size_t>(i)] + t;
+      if (pt.z() < 0.08f) continue;
+      const float uu = fx * pt.x() / pt.z() + cx;
+      const float vv = fy * pt.y() / pt.z() + cy;
+      const int ui = static_cast<int>(std::round(uu));
+      const int vi = static_cast<int>(std::round(vv));
+      if (ui < 1 || vi < 1 || ui >= kf_w_ - 1 || vi >= kf_h_ - 1) continue;
+      const size_t idx = static_cast<size_t>(vi * kf_w_ + ui);
+      if (!keyframe_valid_[idx]) continue;
+      const Eigen::Vector3f& qq = keyframe_vertex_[idx];
+      const Eigen::Vector3f& nn = keyframe_normal_[idx];
+      if (nn.squaredNorm() < 1e-12f) continue;
+      if (std::abs(qq.z() - pt.z()) > max_dz) continue;
+      const Eigen::Vector3f diff = pt - qq;
+      if (diff.squaredNorm() > max_corr2) continue;
+      const float plane_e = nn.dot(diff);
+      hit[static_cast<size_t>(i)] = 1;
+      pbuf[static_cast<size_t>(i)] = pt;
+      qbuf[static_cast<size_t>(i)] = qq;
+      nbuf[static_cast<size_t>(i)] = nn;
+      e2s[static_cast<size_t>(i)] = plane_e * plane_e;
+    }
+
+    attempts = n_src;
+    p_t.clear();
+    q.clear();
+    n.clear();
+    p_t.reserve(static_cast<size_t>(n_src));
+    q.reserve(static_cast<size_t>(n_src));
+    n.reserve(static_cast<size_t>(n_src));
+    sum_e2 = 0.0;
+    for (int i = 0; i < n_src; ++i) {
+      if (!hit[static_cast<size_t>(i)]) continue;
+      p_t.push_back(pbuf[static_cast<size_t>(i)]);
+      q.push_back(qbuf[static_cast<size_t>(i)]);
+      n.push_back(nbuf[static_cast<size_t>(i)]);
+      sum_e2 += static_cast<double>(e2s[static_cast<size_t>(i)]);
+    }
+  };
+
+  Eigen::Matrix4d T = T_init;
+  int best_corr = 0;
+  float best_inlier = 0.f;
+  float best_rmse = 1e3f;
+
+  for (int it = 0; it < icp_iters; ++it) {
+    const Eigen::Matrix3f R = T.block<3, 3>(0, 0).cast<float>();
+    const Eigen::Vector3f t = T.block<3, 1>(0, 3).cast<float>();
+
+    std::vector<Eigen::Vector3f> p_t, q, n;
+    int attempts = 0;
+    double sum_e2 = 0.0;
+    collect_corrs(R, t, p_t, q, n, sum_e2, attempts);
+    if (p_t.size() < 30) break;
+
+    const Eigen::Matrix4d dT = PointToPlaneDelta(p_t, q, n);
+    T = dT * T;
+
+    best_corr = static_cast<int>(p_t.size());
+    best_inlier = (attempts > 0)
+                      ? static_cast<float>(p_t.size()) / static_cast<float>(attempts)
+                      : 0.f;
+    best_rmse =
+        static_cast<float>(std::sqrt(sum_e2 / static_cast<double>(p_t.size())));
+  }
+
+  {
+    const Eigen::Matrix3f R = T.block<3, 3>(0, 0).cast<float>();
+    const Eigen::Vector3f t = T.block<3, 1>(0, 3).cast<float>();
+    std::vector<Eigen::Vector3f> p_t, q, n;
+    int attempts = 0;
+    double sum_e2 = 0.0;
+    collect_corrs(R, t, p_t, q, n, sum_e2, attempts);
+    const int inl = static_cast<int>(p_t.size());
+    corr_out = inl;
+    inlier_ratio_out =
+        (attempts > 0) ? static_cast<float>(inl) / static_cast<float>(attempts) : 0.f;
+    rmse_out = (inl > 0)
+                   ? static_cast<float>(std::sqrt(sum_e2 / static_cast<double>(inl)))
+                   : 1e3f;
+    if (corr_out < best_corr) {
+      corr_out = best_corr;
+      inlier_ratio_out = best_inlier;
+      rmse_out = best_rmse;
+    }
+  }
+
+  T_out = T;
+  return corr_out >= 30;
+}
+
+bool SlamPoseProvider::AlignClouds(const PointCloud& src,
+                                   const PointCloud& dst,
+                                   const Eigen::Matrix4d& T_init,
+                                   Eigen::Matrix4d& T_out,
+                                   int& corr_out,
+                                   float& inlier_ratio_out,
+                                   float& rmse_out) const {
+  using clock = std::chrono::steady_clock;
+  const auto t0 = clock::now();
+
+  auto finish_timing = [&]() {
+    const double ms =
+        std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+    ++align_calls_;
+    align_ms_total_ += ms;
+    if (ms > align_ms_max_) align_ms_max_ = ms;
+    if (ms < align_ms_min_) align_ms_min_ = ms;
+  };
+
+  bool ok = false;
+  if (IsProjectivePlane(cfg_.icp_mode)) {
+    ok = AlignProjectivePlane(src, T_init, T_out, corr_out, inlier_ratio_out,
+                              rmse_out);
+  } else {
+    ok = AlignNnPoint(src, dst, T_init, T_out, corr_out, inlier_ratio_out,
+                      rmse_out);
+  }
+  finish_timing();
+  return ok;
 }
 
 PoseTrackResult SlamPoseProvider::Track(const FramePacket& frame) {
@@ -324,7 +618,6 @@ PoseTrackResult SlamPoseProvider::Track(const FramePacket& frame) {
     res.accepted = false;
     res.reason = "too_few_depth_points";
     ++skipped_since_accept_;
-    // 显示用预测位姿，不更新关键帧
     res.c2w = keyframe_c2w_ * RepeatDelta(last_delta_, skipped_since_accept_);
     current_c2w_ = res.c2w;
     ++rejected_count_;
@@ -332,7 +625,7 @@ PoseTrackResult SlamPoseProvider::Track(const FramePacket& frame) {
   }
 
   if (!has_keyframe_) {
-    keyframe_cloud_ = cloud;
+    SetKeyframe(frame, std::move(cloud));
     keyframe_c2w_ = Eigen::Matrix4d::Identity();
     current_c2w_ = keyframe_c2w_;
     last_delta_ = Eigen::Matrix4d::Identity();
@@ -340,7 +633,7 @@ PoseTrackResult SlamPoseProvider::Track(const FramePacket& frame) {
     skipped_since_accept_ = 0;
     res.c2w = current_c2w_;
     res.accepted = true;
-    res.correspondences = static_cast<int>(cloud.points.size());
+    res.correspondences = static_cast<int>(keyframe_cloud_.points.size());
     res.inlier_ratio = 1.f;
     res.rmse = 0.f;
     res.reason = "keyframe0";
@@ -348,7 +641,6 @@ PoseTrackResult SlamPoseProvider::Track(const FramePacket& frame) {
     return res;
   }
 
-  // 丢帧后：用单步 Δ 外推 (skip+1) 步作 ICP 初值，避免仍用「一步 Δ」对远帧
   const int steps = skipped_since_accept_ + 1;
   const Eigen::Matrix4d T_init = RepeatDelta(last_delta_, steps);
 
@@ -364,12 +656,10 @@ PoseTrackResult SlamPoseProvider::Track(const FramePacket& frame) {
   res.step_trans = T_rel.block<3, 1>(0, 3).norm();
   res.step_rot_deg = RotationAngleDeg(T_rel.block<3, 3>(0, 0));
 
-  // 相对关键帧允许的步长随跳过帧数放大（有上限）
   const double step_scale = static_cast<double>(steps);
   const double max_trans = std::min(cfg_.max_step_trans * step_scale, 0.45);
   const double max_rot = std::min(cfg_.max_step_rot_deg * step_scale, 35.0);
 
-  // 丢帧恢复：加严，防止「勉强对上」却写进错误位姿
   double min_inlier = cfg_.min_inlier_ratio;
   double max_rmse = cfg_.max_rmse;
   int min_corr = cfg_.min_correspondences;
@@ -387,7 +677,6 @@ PoseTrackResult SlamPoseProvider::Track(const FramePacket& frame) {
     ++skipped_since_accept_;
     res.accepted = false;
     res.reason = why;
-    // 界面：恒速外推，仍显示「在动」；不融、不换关键帧
     res.c2w = keyframe_c2w_ * RepeatDelta(last_delta_, skipped_since_accept_);
     current_c2w_ = res.c2w;
     ++rejected_count_;
@@ -401,7 +690,6 @@ PoseTrackResult SlamPoseProvider::Track(const FramePacket& frame) {
   if (res.step_trans > max_trans) return fail("step_trans_too_large");
   if (res.step_rot_deg > max_rot) return fail("step_rot_too_large");
 
-  // 合格：更新关键帧；单步 Δ 从多步相对位姿折回，供下一帧初值
   const int skipped_now = skipped_since_accept_;
   current_c2w_ = keyframe_c2w_ * T_rel;
   if (steps <= 1) {
@@ -409,7 +697,7 @@ PoseTrackResult SlamPoseProvider::Track(const FramePacket& frame) {
   } else {
     last_delta_ = ScaleDelta(T_rel, 1.0 / static_cast<double>(steps));
   }
-  keyframe_cloud_ = std::move(cloud);
+  SetKeyframe(frame, std::move(cloud));
   keyframe_c2w_ = current_c2w_;
   has_keyframe_ = true;
   skipped_since_accept_ = 0;

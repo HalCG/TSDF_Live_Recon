@@ -29,10 +29,12 @@ struct SlamConfig {
   int backproject_stride = 2;      // ICP 用深度反投影抽稀（1=最密）
   int icp_iterations = 8;          // 帧间 ICP 迭代次数（越大越慢）
   int max_icp_points = 2000;       // ICP 源/目标点云上限（加速最近邻）
-  // 最近邻后端：voxel_hash（默认）| brute（暴力，对照基准）
+  // 最近邻后端：voxel_hash（默认）| brute（暴力，对照基准）；仅 icp_mode=nn_point 使用
   std::string nn_backend = "voxel_hash";
-  // ICP 找对应内层 OpenMP；false=串行对照（与 nn_backend 可正交对比）
+  // ICP 找对应内层 OpenMP；false=串行对照（与 nn_backend / icp_mode 可正交对比）
   bool icp_omp = true;
+  // nn_point：3D NN + 点到点 Kabsch；projective_plane：深度投影对应 + 点到平面
+  std::string icp_mode = "nn_point";
 };
 
 struct FusionConfig {

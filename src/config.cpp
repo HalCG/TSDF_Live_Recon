@@ -204,6 +204,7 @@ AppConfig LoadConfigFromJsonFile(const std::string& path) {
         LookupInt(slam, "max_icp_points", cfg.slam.max_icp_points);
     cfg.slam.nn_backend = LookupString(slam, "nn_backend", cfg.slam.nn_backend);
     cfg.slam.icp_omp = LookupBool(slam, "icp_omp", cfg.slam.icp_omp);
+    cfg.slam.icp_mode = LookupString(slam, "icp_mode", cfg.slam.icp_mode);
     const std::string gba = ExtractObject(slam, "global_ba");
     if (!gba.empty()) {
       cfg.slam.global_ba_enabled = LookupBool(gba, "enabled", cfg.slam.global_ba_enabled);
@@ -266,6 +267,7 @@ void PrintConfigSummary(const AppConfig& cfg) {
             << "fusion.preview_every_n: " << cfg.fusion.preview_every_n
             << "  preview_mesh_every_n: " << cfg.fusion.preview_mesh_every_n << "\n"
             << "slam.backend: " << cfg.slam.backend
+            << "  icp_mode: " << cfg.slam.icp_mode
             << "  nn_backend: " << cfg.slam.nn_backend
             << "  icp_omp: " << std::boolalpha << cfg.slam.icp_omp
             << "  global_ba: " << cfg.slam.global_ba_enabled

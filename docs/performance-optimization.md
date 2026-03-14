@@ -12,13 +12,14 @@
 | 已做 | 效果（相对基线） | 产品建议 |
 |------|------------------|----------|
 | 抽稀（stride / max_pts / iters） | 把 ICP 从「秒级」压到可交互 | **主手段**；当前 live≈1800 点、stride=3、iters=6 |
-| `nn_backend=voxel_hash` | ~1.8k 点几乎打平 brute；~12k 点约快 10% | 默认开；密点更值 |
+| `nn_backend=voxel_hash` | ~1.8k 点几乎打平 brute；~12k 点约快 10% | `nn_point` 默认开；密点更值 |
 | `icp_omp=true`（4 线程） | align 约 **2.4×**；墙钟约 **1.6×** | **默认开**；对照用 `false` |
+| `icp_mode=projective_plane` | align 约 **7.6×**（30→3.9 ms）；墙钟约 **1.3×** | **live 默认**；对照见 §3.3 |
 | 体积盒 / UI stride / 不写盘 / Integrate OpenMP | 减融合与 UI 成本 | 已用于 live |
 
-**未做（下一档）**：投影 ICP / 点到平面 → 金字塔 ICP → 稀疏 TSDF 体积 / GPU → 异步 I/O。
+**已立项、未做（下一档）**：金字塔 ICP → 稀疏 TSDF 体积 / GPU → 异步 I/O（见 §6）。
 
-跑完看控制台 `[Perf]`，并写 `out/perf_<nn>_omp0|1.txt`。
+跑完看控制台 `[Perf]`，并写 `out/perf_<tag>.txt`（如 `proj_plane_omp1` / `voxel_hash_omp1`）。
 
 ---
 
@@ -41,7 +42,7 @@
 
 ## 2. 已实现方案（怎么做的）
 
-实现：`src/slam_pose_provider.cpp`（`BackProject` / `AlignClouds`）、`include/tsdf_recon/voxel_hash_nn.hpp`。
+实现：`src/slam_pose_provider.cpp`（`BackProject` / `AlignClouds` / 投影点到平面）、`include/tsdf_recon/voxel_hash_nn.hpp`。
 
 ### 2.1 减点数（产品主加速）
 
@@ -87,6 +88,15 @@
 | 体素略粗 | `voxel_length` / `sdf_trunc≈3～4×voxel` |
 | Integrate 并行 | OpenMP（`tsdf_fusion.cpp`） |
 | 终稿不写盘 | `export_mesh` / `export_preview` = false |
+
+### 2.5 投影 ICP / 点到平面：`icp_mode`
+
+| 值 | 含义 |
+|----|------|
+| `nn_point`（代码默认） | 源/目标点云 3D NN（`nn_backend`）+ 点到点 Kabsch；旧 bench 对照路径 |
+| `projective_plane`（live） | 关键帧保存深度并建顶点/法向图；源点经 `T` 投到关键帧像素取对应；点到平面 6×6 增量；RMSE 为平面残差 |
+
+投影路径不建 `VoxelHashNN`；`icp_omp` 仍并行扫源点。门控字段不变。
 
 ---
 
@@ -136,12 +146,30 @@
 配置：`bench_icp_omp0.json` / `bench_icp_omp1.json`。  
 结果：`out/perf_voxel_hash_omp0.txt` / `out/perf_voxel_hash_omp1.txt`。
 
-### 3.3 怎么读
+### 3.3 `nn_point` vs `projective_plane`（钉死 omp=1、同点数档）
 
-1. **质量**：同参下 accept/reject、网格规模一致 → 优化未改 ICP 语义。  
+**前后对照**：前 = `icp_mode=nn_point`（`bench_icp_omp1.json`）；后 = `projective_plane`（`bench_icp_proj_plane.json`）。  
+同机 MinGW Release · `pink_guitar` 60 帧 · `playback_fps=0` · `TSDF_AUTO_EXIT=1` · `icp_omp=true`。  
+原始结果：`out/perf_voxel_hash_omp1.txt` / `out/perf_proj_plane_omp1.txt`。
+
+| 指标 | 前 nn_point | 后 projective_plane | 相对前 |
+|------|------------:|--------------------:|--------|
+| align 平均 ms | **30.1** | **3.93** | **快 7.6×** |
+| align 合计 ms | 1774 | 232 | 快 7.6× |
+| align min / max ms | 22.9 / 41.1 | 2.28 / 7.15 | — |
+| 墙钟 wall_ms | 4306 | 3369 | **快 1.28×** |
+| accepted / rejected | 60 / 0 | 60 / 0 | 持平 |
+| 网格 verts / tris | 5256 / 9950 | 4681 / 8808 | 轨迹略异 |
+
+结论：ICP 本身从约 30 ms/帧降到约 4 ms/帧；墙钟仍含 Integrate/UI/终稿构网，故整体约 1.3×。两边全帧接受；投影路径位姿与 NN 不完全相同，网格规模有差异属预期。
+
+### 3.4 怎么读
+
+1. **质量**：同参下 accept/reject、网格规模接近 → 模式切换未明显伤融合。  
 2. **NN**：1.8k 点哈希收益小；点数上去才拉开。  
 3. **OMP**：同点数档收益明显，是当前默认该开的原因。  
-4. 对比时一次只动一个开关（NN 对照钉 `icp_omp=false`；OMP 对照钉 `voxel_hash`）。
+4. **投影**：相对 `nn_point` 比的是关联+残差语义，不只是毫秒；RMSE 量纲仍是米但含义不同。  
+5. 对比时一次只动一个开关（NN 对照钉 `icp_omp=false`；OMP 对照钉 `voxel_hash`；投影对照钉 omp1）。
 
 ---
 
@@ -154,6 +182,7 @@
   "backproject_stride": 3,
   "icp_iterations": 6,
   "max_icp_points": 1800,
+  "icp_mode": "projective_plane",
   "nn_backend": "voxel_hash",
   "icp_omp": true
 },
@@ -185,21 +214,23 @@ $env:TSDF_AUTO_EXIT = "1"
 # OMP
 .\build-mingw\tsdf_scan_app.exe .\configs\bench_icp_omp0.json
 .\build-mingw\tsdf_scan_app.exe .\configs\bench_icp_omp1.json
+# 投影点到平面 vs nn_point
+.\build-mingw\tsdf_scan_app.exe .\configs\bench_icp_proj_plane.json
 ```
 
 ---
 
-## 6. 后续方案（未做）
+## 6. 后续方案
 
-| 优先级 | 方向 | 说明 |
-|--------|------|------|
-| 高 | 投影 ICP / 点到平面 | 深度图投影找对应；稠密深度、小运动 |
-| 中 | 金字塔 ICP | 粗对齐 + 细收敛 |
-| 中 | 稀疏 TSDF 体积 | 大场景省内存与 Integrate |
+| 状态 | 方向 | 说明 |
+|------|------|------|
+| **本次实现** | 投影 ICP / 点到平面 | 见 §2.5；`icp_mode=projective_plane` |
+| **已立项、未做** | 金字塔 ICP | 多分辨率深度：粗层大步长对齐初值，细层收敛；降低大运动 / 丢帧恢复失败率，减少对单步 Δ 外推的依赖 |
+| **已立项、未做** | 稀疏 TSDF 体积 | 按需分配体素块（hash / brick），只在观测视锥附近 Integrate；大场景省内存与扫描墙钟，桌面小盒场景收益次要 |
 | 低 | GPU 积分 / 构网 | 实时预览网格 |
 | 低 | 异步读帧 / 采集解耦 | 系统层 |
 | 微 | SIMD / SoA | 排在算法之后 |
 
 **不建议当加速**：乱加 `playback_fps`；边扫每帧 MC；把门控松到几乎不拒。
 
-经验顺序：选对物体尺度 → 体积盒罩住 → 抽稀+哈希+OMP 可跑 → 门控微调 → 投影 ICP / GPU。
+经验顺序：选对物体尺度 → 体积盒罩住 → 抽稀+哈希+OMP 可跑 → 门控微调 → **投影 ICP** → 金字塔 ICP / 稀疏体积 / GPU。

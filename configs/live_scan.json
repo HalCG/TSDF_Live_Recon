@@ -53,6 +53,7 @@
     "backproject_stride": 3,
     "icp_iterations": 6,
     "max_icp_points": 1800,
+    "icp_mode": "projective_plane",
     "nn_backend": "voxel_hash",
     "icp_omp": true,
     "global_ba": {

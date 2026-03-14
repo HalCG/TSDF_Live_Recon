@@ -105,9 +105,13 @@ GLFW 窗口。
 | 键 | 含义 |
 |----|------|
 | `backend` | `frame_to_frame_icp`（主路径） |
-| `max_corr_dist` | ICP 对应点最大距离（米） |
-| `min_correspondences` / `min_inlier_ratio` / `max_rmse` | 质量门控 |
+| `icp_mode` | `nn_point`（3D NN + 点到点 Kabsch，默认）\| `projective_plane`（关键帧深度投影对应 + 点到平面） |
+| `nn_backend` | 仅 `nn_point`：`voxel_hash` \| `brute` |
+| `icp_omp` | ICP 找对应内层 OpenMP |
+| `max_corr_dist` | ICP 对应点最大距离（米）；投影模式兼作深度差门控 |
+| `min_correspondences` / `min_inlier_ratio` / `max_rmse` | 质量门控（`projective_plane` 下 RMSE 为点到平面残差） |
 | `max_step_trans` / `max_step_rot_deg` | 相对上一合格帧运动上限 |
+| `backproject_stride` / `icp_iterations` / `max_icp_points` | 抽稀与迭代 |
 | `global_ba.*` | 占位 |
 
 ---
