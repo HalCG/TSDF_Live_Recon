@@ -13,11 +13,17 @@ namespace tsdf_recon {
 
 struct SlamConfig {
   bool enabled = false;  // 仅 pose_source=slam 时有意义
-  // frame_to_frame_icp：当前帧↔上一合格帧（主路径）；frame_to_model_icp：保留未作主路径
+  // frame_to_frame_icp：当前帧↔上一合格帧（主路径）
+  // frame_to_model_icp：边扫时相对 TSDF 跟踪（已立项，主路径未接）
   std::string backend = "frame_to_frame_icp";
+  // 扫完：相对当前 TSDF 批量校正已接受帧位姿，可选重融（见 GlobalRefine / scan_app）
   bool global_ba_enabled = false;
   std::string global_ba_trigger = "on_scan_end";
   bool reintegrate_tsdf = true;
+  // 全局精炼前后网格（enabled 时强制写出，便于对照）
+  std::string out_mesh_before_ba = "out/recon_before_ba.ply";
+  std::string out_mesh_after_ba = "out/recon_after_ba.ply";
+  std::string out_perf_ba = "out/perf_global_ba.txt";
   // 兼容旧字段；帧间对应点最大距离用 max_corr_dist
   double max_depth_diff = 0.05;
   double max_corr_dist = 0.05;     // ICP 对应点最大距离（米）

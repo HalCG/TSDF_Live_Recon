@@ -721,8 +721,12 @@ bool SlamPoseProvider::SupportsGlobalRefine() const {
 std::vector<Eigen::Matrix4d> SlamPoseProvider::GlobalRefine(
     const std::vector<FramePacket>& frames,
     const std::vector<Eigen::Matrix4d>& initial_poses) {
+  // 真正的扫完校正在 scan_app：TsdfFusion::RefinePosesAgainstModel + 可选重融。
+  // 本接口仅作 IPoseProvider 兼容；无体积时无法单独完成 frame-to-model。
   (void)frames;
-  std::cout << "[BA] placeholder: keep " << initial_poses.size() << " poses\n";
+  std::cout << "[BA] GlobalRefine via pose provider is a no-op; "
+               "scan_app uses RefinePosesAgainstModel when enabled ("
+            << initial_poses.size() << " poses)\n";
   return initial_poses;
 }
 

@@ -38,7 +38,9 @@ class Viewer {
   void SetPointCloud(const PointCloud& cloud);       // 融合预览
   void SetLiveFrameCloud(const PointCloud& cloud);   // 当前帧
   void SetMesh(const TriangleMesh& mesh);
-  void SetLiveCamera(const Eigen::Matrix4d& camera_to_world);
+  void SetLiveCamera(const Eigen::Matrix4d& camera_to_world,
+                     bool append_trail = true);
+  void ClearCameraTrail();
   void SetStatus(const std::string& status);
   void SetViewMode(ViewMode mode);
   ViewMode GetViewMode() const { return view_mode_; }

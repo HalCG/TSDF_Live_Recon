@@ -220,17 +220,57 @@ $env:TSDF_AUTO_EXIT = "1"
 
 ---
 
-## 6. 后续方案
+## 6. 扫完全局精炼（frame-to-model 批量校正）
+
+**已实现**：边扫仍用帧间 ICP；`slam.global_ba.enabled=true` 时，在扫完后：
+
+1. 导出精炼前网格 → `out_mesh_before`  
+2. 冻结当前 TSDF，对已接受帧逐帧 `TrackFrameToModel` 校正位姿  
+3. （默认）按新位姿 `Reset` + 重融  
+4. 导出精炼后网格 → `out_mesh_after`  
+5. 写 `out_perf`（耗时、位姿变化、前后网格规模）
+
+配置：`configs/bench_global_ba.json`。  
+复跑：
+
+```powershell
+$env:TSDF_AUTO_EXIT = "1"
+.\build-mingw\tsdf_scan_app.exe .\configs\bench_global_ba.json
+```
+
+### 6.1 前后对照（MinGW Release · `pink_guitar` 60 帧 · `bench_global_ba.json`）
+
+| 指标 | 精炼前 | 精炼后 |
+|------|-------:|-------:|
+| 网格 verts | **4681** | **4731** |
+| 网格 tris | **8808** | **8918** |
+| refine_ms | — | **17154** |
+| reintegrate_ms | — | **490** |
+| mesh extract ms | 69 | 70 |
+| mean / max 平移变化 | — | **32.1 / 67.4 mm** |
+| mean / max 转角变化 | — | **2.32 / 4.83 deg** |
+| 边扫 align 平均 ms | 3.41（含在 wall 内） | 同左 |
+| 总 wall_ms | — | **21140**（含 BA） |
+
+60 帧位姿均有更新（`updated=60`）。网格略增密；BA 阶段耗时主要在逐帧 raycast+ICP（`refine_ms`）。
+
+原始：`out/recon_before_ba.ply`、`out/recon_after_ba.ply`、`out/perf_global_ba.txt`。
+
+---
+
+## 7. 后续方案
 
 | 状态 | 方向 | 说明 |
 |------|------|------|
-| **本次实现** | 投影 ICP / 点到平面 | 见 §2.5；`icp_mode=projective_plane` |
-| **已立项、未做** | 金字塔 ICP | 多分辨率深度：粗层大步长对齐初值，细层收敛；降低大运动 / 丢帧恢复失败率，减少对单步 Δ 外推的依赖 |
-| **已立项、未做** | 稀疏 TSDF 体积 | 按需分配体素块（hash / brick），只在观测视锥附近 Integrate；大场景省内存与扫描墙钟，桌面小盒场景收益次要 |
+| **已实现** | 投影 ICP / 点到平面 | 见 §2.5；`icp_mode=projective_plane` |
+| **已实现** | 扫完全局精炼 | 见 §6；相对 TSDF 批量校正 + 可选重融 |
+| **已立项、未做** | 边扫 `frame_to_model_icp` | 实时路径改为每帧相对当前 TSDF 跟踪（`slam.backend`）；与帧间 ICP 可切换，需接主路径 |
+| **已立项、未做** | 金字塔 ICP | 多分辨率深度：粗层大步长对齐初值，细层收敛；降低大运动 / 丢帧恢复失败率 |
+| **已立项、未做** | 稀疏 TSDF 体积 | 按需分配体素块；大场景省内存与 Integrate |
 | 低 | GPU 积分 / 构网 | 实时预览网格 |
 | 低 | 异步读帧 / 采集解耦 | 系统层 |
 | 微 | SIMD / SoA | 排在算法之后 |
 
 **不建议当加速**：乱加 `playback_fps`；边扫每帧 MC；把门控松到几乎不拒。
 
-经验顺序：选对物体尺度 → 体积盒罩住 → 抽稀+哈希+OMP 可跑 → 门控微调 → **投影 ICP** → 金字塔 ICP / 稀疏体积 / GPU。
+经验顺序：选对物体尺度 → 体积盒罩住 → 抽稀+哈希+OMP / 投影 ICP → **扫完 BA** → 边扫 frame-to-model / 金字塔 / 稀疏体积 / GPU。

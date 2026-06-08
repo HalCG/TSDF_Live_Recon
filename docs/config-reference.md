@@ -112,7 +112,11 @@ GLFW 窗口。
 | `min_correspondences` / `min_inlier_ratio` / `max_rmse` | 质量门控（`projective_plane` 下 RMSE 为点到平面残差） |
 | `max_step_trans` / `max_step_rot_deg` | 相对上一合格帧运动上限 |
 | `backproject_stride` / `icp_iterations` / `max_icp_points` | 抽稀与迭代 |
-| `global_ba.*` | 占位 |
+| `global_ba.enabled` | `true`：扫完后相对当前 TSDF 批量 `TrackFrameToModel` 校正已接受位姿 |
+| `global_ba.trigger` | 目前仅 `on_scan_end` |
+| `global_ba.reintegrate_tsdf` | 校正后清空体积并按新位姿重融 |
+| `global_ba.out_mesh_before` / `out_mesh_after` | 精炼前后网格路径（enabled 时强制导出） |
+| `global_ba.out_perf` | 精炼性能与网格规模对照文件 |
 
 ---
 

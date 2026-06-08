@@ -181,9 +181,11 @@ void Viewer::SetMesh(const TriangleMesh& mesh) {
   }
 }
 
-void Viewer::SetLiveCamera(const Eigen::Matrix4d& camera_to_world) {
+void Viewer::SetLiveCamera(const Eigen::Matrix4d& camera_to_world,
+                           bool append_trail) {
   live_c2w_ = camera_to_world;
   has_live_camera_ = true;
+  if (!append_trail) return;
   const Eigen::Vector3f o = camera_to_world.block<3, 1>(0, 3).cast<float>();
   if (camera_trail_.empty() || (camera_trail_.back() - o).squaredNorm() > 1e-6f) {
     camera_trail_.push_back(o);
@@ -198,6 +200,8 @@ void Viewer::SetLiveCamera(const Eigen::Matrix4d& camera_to_world) {
     }
   }
 }
+
+void Viewer::ClearCameraTrail() { camera_trail_.clear(); }
 
 void Viewer::SetStatus(const std::string& status) { status_ = status; }
 void Viewer::SetViewMode(ViewMode mode) { view_mode_ = mode; }

@@ -212,6 +212,12 @@ AppConfig LoadConfigFromJsonFile(const std::string& path) {
           LookupString(gba, "trigger", cfg.slam.global_ba_trigger);
       cfg.slam.reintegrate_tsdf =
           LookupBool(gba, "reintegrate_tsdf", cfg.slam.reintegrate_tsdf);
+      cfg.slam.out_mesh_before_ba =
+          LookupString(gba, "out_mesh_before", cfg.slam.out_mesh_before_ba);
+      cfg.slam.out_mesh_after_ba =
+          LookupString(gba, "out_mesh_after", cfg.slam.out_mesh_after_ba);
+      cfg.slam.out_perf_ba =
+          LookupString(gba, "out_perf", cfg.slam.out_perf_ba);
     }
   }
   if (cfg.pose_source == "slam") {

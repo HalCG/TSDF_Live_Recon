@@ -17,6 +17,7 @@
 #include <Eigen/SVD>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -392,6 +393,55 @@ Eigen::Matrix4d TsdfFusion::TrackFrameToModel(const FramePacket& frame,
 
   if (last_corr < 40) return prev_c2w;
   return prev_c2w * T;
+}
+
+std::vector<Eigen::Matrix4d> TsdfFusion::RefinePosesAgainstModel(
+    const std::vector<FramePacket>& frames,
+    const std::vector<Eigen::Matrix4d>& initial_poses,
+    double max_corr_dist,
+    PoseRefineStats* stats,
+    const PoseRefineProgressFn& on_progress) const {
+  using clock = std::chrono::steady_clock;
+  const auto t0 = clock::now();
+
+  const size_t n = std::min(frames.size(), initial_poses.size());
+  std::vector<Eigen::Matrix4d> out = initial_poses;
+  if (out.size() > n) out.resize(n);
+
+  PoseRefineStats local;
+  local.frames = static_cast<int>(n);
+  double sum_t = 0.0;
+  double sum_r = 0.0;
+
+  auto rot_deg = [](const Eigen::Matrix3d& Ra, const Eigen::Matrix3d& Rb) {
+    const Eigen::Matrix3d R = Ra.transpose() * Rb;
+    const double c = std::max(-1.0, std::min(1.0, 0.5 * (R.trace() - 1.0)));
+    return std::acos(c) * 180.0 / 3.14159265358979323846;
+  };
+
+  for (size_t i = 0; i < n; ++i) {
+    const Eigen::Matrix4d& p0 = initial_poses[i];
+    const Eigen::Matrix4d p1 =
+        TrackFrameToModel(frames[i], p0, max_corr_dist);
+    out[i] = p1;
+    const double dt = (p1.block<3, 1>(0, 3) - p0.block<3, 1>(0, 3)).norm();
+    const double dr = rot_deg(p0.block<3, 3>(0, 0), p1.block<3, 3>(0, 0));
+    sum_t += dt;
+    sum_r += dr;
+    if (dt > 1e-5 || dr > 1e-3) ++local.updated;
+    if (dt > local.max_trans_delta) local.max_trans_delta = dt;
+    if (dr > local.max_rot_delta_deg) local.max_rot_delta_deg = dr;
+    if (on_progress) on_progress(i, n);
+  }
+
+  if (n > 0) {
+    local.mean_trans_delta = sum_t / static_cast<double>(n);
+    local.mean_rot_delta_deg = sum_r / static_cast<double>(n);
+  }
+  local.refine_ms =
+      std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+  if (stats) *stats = local;
+  return out;
 }
 
 PointCloud TsdfFusion::ExtractOrientedPointCloud(float iso, float band) const {

@@ -2,6 +2,7 @@
 
 #include "tsdf_recon/config.hpp"
 #include "tsdf_recon/types.hpp"
+#include <functional>
 #include <vector>
 
 namespace tsdf_recon {
@@ -42,6 +43,25 @@ class TsdfFusion {
   Eigen::Matrix4d TrackFrameToModel(const FramePacket& frame,
                                     const Eigen::Matrix4d& prev_c2w,
                                     double max_corr_dist = 0.08) const;
+
+  // 扫完全局精炼：冻结当前体积，逐帧 TrackFrameToModel 校正位姿（非实时边扫路径）。
+  struct PoseRefineStats {
+    int frames = 0;
+    int updated = 0;               // 位姿相对初值有明显变化的帧数
+    double mean_trans_delta = 0;   // 米
+    double max_trans_delta = 0;    // 米
+    double mean_rot_delta_deg = 0;
+    double max_rot_delta_deg = 0;
+    double refine_ms = 0;
+  };
+  // on_progress(i, n)：完成第 i 帧（0-based）后回调，便于 UI 心跳；可为空。
+  using PoseRefineProgressFn = std::function<void(size_t i, size_t n)>;
+  std::vector<Eigen::Matrix4d> RefinePosesAgainstModel(
+      const std::vector<FramePacket>& frames,
+      const std::vector<Eigen::Matrix4d>& initial_poses,
+      double max_corr_dist,
+      PoseRefineStats* stats = nullptr,
+      const PoseRefineProgressFn& on_progress = {}) const;
 
   // UI 预览：等值边零点；stride>1 抽稀加速。
   PointCloud ExtractPointCloud(float iso = 0.0f, int stride = 1) const;
