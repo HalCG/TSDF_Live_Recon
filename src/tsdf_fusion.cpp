@@ -48,6 +48,15 @@ void TsdfFusion::Reset() {
   // 未观测：weight=0；tsdf 初值 +1（自由空间假设），抽面时靠 weight 过滤。
   tsdf_.assign(n, 1.0f);
   weight_.assign(n, 0.0f);
+  if (cfg_.integrate_color) {
+    color_r_.assign(n, 0.0f);
+    color_g_.assign(n, 0.0f);
+    color_b_.assign(n, 0.0f);
+  } else {
+    color_r_.clear();
+    color_g_.clear();
+    color_b_.clear();
+  }
   integrated_frames_ = 0;
 }
 
@@ -129,6 +138,15 @@ void TsdfFusion::Integrate(const FramePacket& frame,
   }
 
   const uint16_t* depth_ptr = frame.depth.data.data();
+  const bool use_color =
+      cfg_.integrate_color && !color_r_.empty() && frame.color.width > 0 &&
+      frame.color.height > 0 && frame.color.channels >= 3 &&
+      frame.color.data.size() >= static_cast<size_t>(frame.color.width) *
+                                     frame.color.height * frame.color.channels;
+  const int cw = frame.color.width;
+  const int ch = frame.color.height;
+  const int cc = frame.color.channels;
+  const uint8_t* color_ptr = use_color ? frame.color.data.data() : nullptr;
 
   // 外层按 z 并行；dynamic 调度缓解视锥内负载不均。
 #ifdef _OPENMP
@@ -171,6 +189,19 @@ void TsdfFusion::Integrate(const FramePacket& frame,
         const float w_new = w_old + 1.0f;
         tsdf_[idx] = (tsdf_[idx] * w_old + tsdf) / w_new;
         weight_[idx] = std::min(w_new, 64.0f);
+
+        if (use_color) {
+          const int cu = std::min(cw - 1, (ui * cw) / std::max(1, dw));
+          const int cv = std::min(ch - 1, (vi * ch) / std::max(1, dh));
+          const size_t cidx =
+              (static_cast<size_t>(cv) * cw + static_cast<size_t>(cu)) * cc;
+          const float cr = color_ptr[cidx] / 255.f;
+          const float cg = color_ptr[cidx + 1] / 255.f;
+          const float cb = color_ptr[cidx + 2] / 255.f;
+          color_r_[idx] = (color_r_[idx] * w_old + cr) / w_new;
+          color_g_[idx] = (color_g_[idx] * w_old + cg) / w_new;
+          color_b_[idx] = (color_b_[idx] * w_old + cb) / w_new;
+        }
       }
     }
   }
@@ -204,6 +235,27 @@ float TsdfFusion::SampleTsdf(const Eigen::Vector3f& world, float* weight_out) co
   const int id = Index(ix, iy, iz);
   if (weight_out) *weight_out = weight_[static_cast<size_t>(id)];
   return tsdf_[static_cast<size_t>(id)];
+}
+
+bool TsdfFusion::SampleColor(const Eigen::Vector3f& world,
+                             Eigen::Vector3f& rgb) const {
+  if (color_r_.empty()) return false;
+  int ix = 0, iy = 0, iz = 0;
+  if (!WorldToVoxel(world, ix, iy, iz)) return false;
+  const size_t id = static_cast<size_t>(Index(ix, iy, iz));
+  if (weight_[id] < 0.5f) return false;
+  rgb = Eigen::Vector3f(color_r_[id], color_g_[id], color_b_[id]);
+  return true;
+}
+
+void TsdfFusion::ColorizeMeshVertices(TriangleMesh& mesh) const {
+  if (color_r_.empty() || mesh.vertices.empty()) return;
+  mesh.colors.resize(mesh.vertices.size());
+  for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+    Eigen::Vector3f rgb(0.75f, 0.78f, 0.85f);
+    SampleColor(mesh.vertices[i], rgb);
+    mesh.colors[i] = rgb;
+  }
 }
 
 void TsdfFusion::RaycastVertexMap(const Eigen::Matrix4d& camera_to_world,
@@ -500,6 +552,11 @@ PointCloud TsdfFusion::ExtractPointCloud(float iso, int stride) const {
   PointCloud cloud;
   const int step = std::max(1, stride);
   cloud.points.reserve(static_cast<size_t>(dim_x_ * dim_y_) / static_cast<size_t>(step));
+  const bool with_color = !color_r_.empty();
+  if (with_color) {
+    cloud.colors.reserve(static_cast<size_t>(dim_x_ * dim_y_) /
+                         static_cast<size_t>(step));
+  }
 
   auto try_edge = [&](int x0, int y0, int z0, int x1, int y1, int z1) {
     const int i0 = Index(x0, y0, z0);
@@ -511,6 +568,12 @@ PointCloud TsdfFusion::ExtractPointCloud(float iso, int stride) const {
     const float t = (iso - d0) / (d1 - d0 + 1e-8f);
     cloud.points.push_back(VoxelToWorld(x0, y0, z0) +
                            t * (VoxelToWorld(x1, y1, z1) - VoxelToWorld(x0, y0, z0)));
+    if (with_color) {
+      cloud.colors.emplace_back(
+          color_r_[i0] + t * (color_r_[i1] - color_r_[i0]),
+          color_g_[i0] + t * (color_g_[i1] - color_g_[i0]),
+          color_b_[i0] + t * (color_b_[i1] - color_b_[i0]));
+    }
   };
 
   // stride>1：边跨越 step 个体素，预览更稀、更快；终网仍用全体素构网。
@@ -529,32 +592,36 @@ PointCloud TsdfFusion::ExtractPointCloud(float iso, int stride) const {
 TriangleMesh TsdfFusion::ExtractTriangleMesh(int cell_stride) const {
   // min_weight=0.5：边两端都有一定观测才参与；勿要求 cell 八角全满。
   const int s = std::max(1, cell_stride);
+  TriangleMesh mesh;
   if (s == 1) {
-    return MarchingCubes(tsdf_, weight_, dim_x_, dim_y_, dim_z_, origin_,
+    mesh = MarchingCubes(tsdf_, weight_, dim_x_, dim_y_, dim_z_, origin_,
                          static_cast<float>(cfg_.voxel_length), 0.5f);
-  }
-  // 边扫粗预览：隔 s 体素抽一层再构网（等价更大体素）
-  const int dx = (dim_x_ + s - 1) / s;
-  const int dy = (dim_y_ + s - 1) / s;
-  const int dz = (dim_z_ + s - 1) / s;
-  std::vector<float> ts(static_cast<size_t>(dx) * dy * dz);
-  std::vector<float> wt(static_cast<size_t>(dx) * dy * dz);
-  for (int z = 0; z < dz; ++z) {
-    for (int y = 0; y < dy; ++y) {
-      for (int x = 0; x < dx; ++x) {
-        const int ox = std::min(x * s, dim_x_ - 1);
-        const int oy = std::min(y * s, dim_y_ - 1);
-        const int oz = std::min(z * s, dim_z_ - 1);
-        const int dst = (z * dy + y) * dx + x;
-        const int src = Index(ox, oy, oz);
-        ts[static_cast<size_t>(dst)] = tsdf_[static_cast<size_t>(src)];
-        wt[static_cast<size_t>(dst)] = weight_[static_cast<size_t>(src)];
+  } else {
+    // 边扫粗预览：隔 s 体素抽一层再构网（等价更大体素）
+    const int dx = (dim_x_ + s - 1) / s;
+    const int dy = (dim_y_ + s - 1) / s;
+    const int dz = (dim_z_ + s - 1) / s;
+    std::vector<float> ts(static_cast<size_t>(dx) * dy * dz);
+    std::vector<float> wt(static_cast<size_t>(dx) * dy * dz);
+    for (int z = 0; z < dz; ++z) {
+      for (int y = 0; y < dy; ++y) {
+        for (int x = 0; x < dx; ++x) {
+          const int ox = std::min(x * s, dim_x_ - 1);
+          const int oy = std::min(y * s, dim_y_ - 1);
+          const int oz = std::min(z * s, dim_z_ - 1);
+          const int dst = (z * dy + y) * dx + x;
+          const int src = Index(ox, oy, oz);
+          ts[static_cast<size_t>(dst)] = tsdf_[static_cast<size_t>(src)];
+          wt[static_cast<size_t>(dst)] = weight_[static_cast<size_t>(src)];
+        }
       }
     }
+    mesh = MarchingCubes(
+        ts, wt, dx, dy, dz, origin_,
+        static_cast<float>(cfg_.voxel_length) * static_cast<float>(s), 0.5f);
   }
-  return MarchingCubes(ts, wt, dx, dy, dz, origin_,
-                       static_cast<float>(cfg_.voxel_length) * static_cast<float>(s),
-                       0.5f);
+  ColorizeMeshVertices(mesh);
+  return mesh;
 }
 
 }  // namespace tsdf_recon

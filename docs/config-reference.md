@@ -25,7 +25,7 @@ JSON
 | 位姿 | `pose_source` | `FixedPoseProvider` / `SlamPoseProvider` |
 | 融合 | `fusion`, 内参 | `TsdfFusion::Integrate` |
 | 橙点预览 | `fusion.preview_every_n` | `ExtractPointCloud` |
-| 边扫粗网（方案 A） | `fusion.preview_mesh_every_n` | 默认 `0` 关闭 |
+| 边扫粗网（方案 A） | `fusion.preview_mesh_every_n` | live/bench 常用 `6`；`0` 关闭 |
 | 终稿 | `post` | `ExtractTriangleMesh(1)` + `PostProcessMesh` |
 
 **单位**：几何与位姿为**米**；米深 = 深度图原始值 / `fusion.depth_scale`（或 meta 覆盖值）。
@@ -90,8 +90,8 @@ GLFW 窗口。
 | `depth_scale` | `1000` | 常被 meta 覆盖 |
 | `depth_trunc` | `3.5` | 融合/反投影最大深度（米） |
 | `preview_every_n` | `5` | 橙点预览间隔 |
-| `preview_mesh_every_n` | `0` | **方案 A**：粗 Surface Nets 间隔；默认关（边扫构网易卡）；`>0` 再开 |
-| `integrate_color` | `false` | 预留；本版体积不存色 |
+| `preview_mesh_every_n` | `0` | 粗 Surface Nets 间隔；`>0` 边扫上屏（`cell_stride=2`）；卡则加大 |
+| `integrate_color` | `false` | 体积存 RGB；融合点云/网格可带顶点色 |
 | `volume_min_*` / `volume_max_*` | 见默认 | 世界系轴对齐体积盒（米） |
 
 边扫粗网：对当前体积做 `cell_stride=2` 抽稀后再 Surface Nets，降低预览成本；终稿仍用 stride=1。

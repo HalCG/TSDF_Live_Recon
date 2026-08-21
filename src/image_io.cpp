@@ -13,11 +13,12 @@
 //
 // 与融合的关系
 //   - 默认实时扫描不调用 Save 彩色/深度；TSDF 只吃内存里的 FramePacket.depth
-//   - 彩色对当前默认构网非必需（无贴图、integrate_color 关闭）
+//   - 彩色：真彩点云 / integrate_color 体积色；无多视角贴图
 // =============================================================================
 
 #include "tsdf_recon/image_io.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -95,14 +96,28 @@ bool SavePointCloudPly(const std::string& path, const PointCloud& cloud) {
   fs::create_directories(fs::path(path).parent_path());
   std::ofstream ofs(path);
   if (!ofs) return false;
+  const bool with_color = cloud.colors.size() == cloud.points.size() &&
+                          !cloud.points.empty();
   ofs << "ply\nformat ascii 1.0\n";
   ofs << "element vertex " << cloud.points.size() << "\n";
   ofs << "property float x\nproperty float y\nproperty float z\n";
+  if (with_color) {
+    ofs << "property uchar red\nproperty uchar green\nproperty uchar blue\n";
+  }
   ofs << "end_header\n";
   ofs.setf(std::ios::fixed);
   ofs.precision(6);
-  for (const auto& p : cloud.points) {
-    ofs << p.x() << ' ' << p.y() << ' ' << p.z() << '\n';
+  for (size_t i = 0; i < cloud.points.size(); ++i) {
+    const auto& p = cloud.points[i];
+    ofs << p.x() << ' ' << p.y() << ' ' << p.z();
+    if (with_color) {
+      const auto& c = cloud.colors[i];
+      const int r = std::max(0, std::min(255, static_cast<int>(c.x() * 255.f + 0.5f)));
+      const int g = std::max(0, std::min(255, static_cast<int>(c.y() * 255.f + 0.5f)));
+      const int b = std::max(0, std::min(255, static_cast<int>(c.z() * 255.f + 0.5f)));
+      ofs << ' ' << r << ' ' << g << ' ' << b;
+    }
+    ofs << '\n';
   }
   return true;
 }
@@ -112,11 +127,16 @@ bool SaveMeshPly(const std::string& path, const TriangleMesh& mesh) {
   fs::create_directories(fs::path(path).parent_path());
   std::ofstream ofs(path);
   if (!ofs) return false;
+  const bool with_color = mesh.colors.size() == mesh.vertices.size() &&
+                          !mesh.vertices.empty();
   ofs << "ply\nformat ascii 1.0\n";
   ofs << "element vertex " << mesh.vertices.size() << "\n";
   ofs << "property float x\nproperty float y\nproperty float z\n";
   if (!mesh.normals.empty()) {
     ofs << "property float nx\nproperty float ny\nproperty float nz\n";
+  }
+  if (with_color) {
+    ofs << "property uchar red\nproperty uchar green\nproperty uchar blue\n";
   }
   ofs << "element face " << mesh.triangles.size() << "\n";
   ofs << "property list uchar int vertex_indices\n";
@@ -129,6 +149,13 @@ bool SaveMeshPly(const std::string& path, const TriangleMesh& mesh) {
     if (!mesh.normals.empty()) {
       const auto& n = mesh.normals[i];
       ofs << ' ' << n.x() << ' ' << n.y() << ' ' << n.z();
+    }
+    if (with_color) {
+      const auto& c = mesh.colors[i];
+      const int r = std::max(0, std::min(255, static_cast<int>(c.x() * 255.f + 0.5f)));
+      const int g = std::max(0, std::min(255, static_cast<int>(c.y() * 255.f + 0.5f)));
+      const int b = std::max(0, std::min(255, static_cast<int>(c.z() * 255.f + 0.5f)));
+      ofs << ' ' << r << ' ' << g << ' ' << b;
     }
     ofs << '\n';
   }

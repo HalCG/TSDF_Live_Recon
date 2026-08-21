@@ -280,7 +280,7 @@ void PrintConfigSummary(const AppConfig& cfg) {
             << "  reintegrate: " << cfg.slam.reintegrate_tsdf << "\n"
             << "post.mesh_backend: " << cfg.post.mesh_backend
             << "  out_mesh: " << cfg.post.out_mesh << "\n"
-            << "color mapping: reserved (disabled this build)\n";
+            << "fusion.integrate_color: " << cfg.fusion.integrate_color << "\n";
 }
 
 }  // namespace tsdf_recon

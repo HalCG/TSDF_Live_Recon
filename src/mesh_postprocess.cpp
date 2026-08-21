@@ -26,11 +26,14 @@ TriangleMesh PostProcessMesh(const TriangleMesh& input, const PostProcessConfig&
 
   // 1) 丢掉非有限 / 爆炸坐标顶点，并建立「旧下标 → 新下标」映射。
   std::vector<int> remap(input.vertices.size(), -1);
+  const bool keep_color = input.colors.size() == input.vertices.size();
   mesh.vertices.reserve(input.vertices.size());
+  if (keep_color) mesh.colors.reserve(input.vertices.size());
   for (size_t i = 0; i < input.vertices.size(); ++i) {
     if (!FiniteVec(input.vertices[i])) continue;
     remap[i] = static_cast<int>(mesh.vertices.size());
     mesh.vertices.push_back(input.vertices[i]);
+    if (keep_color) mesh.colors.push_back(input.colors[i]);
   }
 
   // 2) 重写三角：跳过越界、退化（重复顶点）、近零面积三角形。
@@ -78,7 +81,8 @@ TriangleMesh PostProcessMesh(const TriangleMesh& input, const PostProcessConfig&
   std::cout << "[PostProcess] vertices=" << mesh.vertices.size()
             << " triangles=" << mesh.triangles.size()
             << " bbox=[" << bmin.transpose() << "]..[" << bmax.transpose() << "]"
-            << " (geometry only, no texture)\n";
+            << (mesh.colors.size() == mesh.vertices.size() ? " (with vertex color)\n"
+                                                           : " (geometry only)\n");
   return mesh;
 }
 

@@ -30,7 +30,7 @@ struct ImageU16 {
   uint16_t At(int x, int y) const { return data[static_cast<size_t>(y * width + x)]; }
 };
 
-// 一帧：深度必填；color 可选（本版融合/构网不用色）；位姿由 SLAM 写入融合
+// 一帧：深度必填；color 可选（有则用于真彩点云 / integrate_color）；位姿由 SLAM 写入融合
 struct FramePacket {
   ImageU8 color;
   ImageU16 depth;
@@ -41,9 +41,11 @@ struct FramePacket {
 struct PointCloud {
   std::vector<Eigen::Vector3f> points;
   std::vector<Eigen::Vector3f> normals;
+  std::vector<Eigen::Vector3f> colors;  // 可选，0..1 RGB；与 points 等长时 Viewer 按顶点色画
   void Clear() {
     points.clear();
     normals.clear();
+    colors.clear();
   }
 };
 
@@ -51,6 +53,7 @@ struct TriangleMesh {
   std::vector<Eigen::Vector3f> vertices;
   std::vector<Eigen::Vector3i> triangles;
   std::vector<Eigen::Vector3f> normals;
+  std::vector<Eigen::Vector3f> colors;  // 可选顶点色 0..1
 };
 
 }  // namespace tsdf_recon

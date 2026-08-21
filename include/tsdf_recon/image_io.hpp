@@ -13,7 +13,7 @@ namespace tsdf_recon {
 //   Save*  —— 工具/转换脚本侧可选落盘
 //   Save*Ply —— 扫完导出预览点云 / 三角网（mesh_postprocess）
 //
-// 融合只用深度；彩色可加载但不参与 TSDF（integrate_color 预留）。
+// 深度必用；彩色用于真彩点云 / integrate_color 体积色。
 // ---------------------------------------------------------------------------
 
 // 读 RGB（强制 3 通道）；jpg/png 等 stb 支持的格式。

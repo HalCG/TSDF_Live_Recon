@@ -49,10 +49,10 @@ struct FusionConfig {
   double depth_scale = 1000.0;
   double depth_trunc = 3.5;
   int preview_every_n = 5;       // 橙点预览间隔
-  int preview_mesh_every_n = 0;  // 方案 A：粗三角网预览间隔（0=关闭；边扫时构网易卡，暂默认关）
-  int preview_depth_stride = 2;  // 青点：当前帧深度反投影抽稀（1=最密）
-  int preview_fused_stride = 1;  // 橙点：融合表面抽稀（1=最密）
-  bool integrate_color = false;  // 预留；本版体积不存色
+  int preview_mesh_every_n = 0;  // 粗三角网预览间隔（0=关闭；>0 时 cell_stride=2 Surface Nets）
+  int preview_depth_stride = 2;  // 当前帧深度反投影抽稀（1=最密）
+  int preview_fused_stride = 1;  // 融合表面抽稀（1=最密）
+  bool integrate_color = false;  // true：体积存 RGB，融合点云/网格可带顶点色
   double volume_min_x = -0.5;
   double volume_min_y = -0.5;
   double volume_min_z = -0.2;

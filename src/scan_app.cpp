@@ -187,8 +187,8 @@ int ScanApp::Run() {
 
   std::cout << "[Phase] Live scanning (" << num_frames
             << " frames) — TSDF on WORKER, UI on MAIN\n";
-  std::cout << "[Hint] orange=fused surface   cyan=current depth"
-            << "   green=virtual camera (FREE view)\n";
+  std::cout << "[Hint] fused/frame: RGB if color present, else orange/cyan"
+            << "   mesh=preview/final   green=cam (FREE)\n";
   std::cout << "[Hint] C=follow camera  F=free orbit  V/Tab=toggle\n";
   std::cout.flush();
 
@@ -582,7 +582,7 @@ int ScanApp::Run() {
     }
 
     // ---------- [B.4] 终稿构网（默认只上屏，不强制写盘）----------
-    PublishLog(shared, "[Phase] Final mesh extract + postprocess (no color)");
+    PublishLog(shared, "[Phase] Final mesh extract + postprocess");
     {
       UiSnapshot s;
       s.status = "meshing...";

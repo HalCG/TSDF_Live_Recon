@@ -71,6 +71,7 @@ class TsdfFusion {
                                        float band = 0.4f) const;
 
   // Surface Nets 抽 tsdf=0；cell_stride>1 时隔格采样，边扫粗预览用。
+  // integrate_color 时为顶点填体积融合色。
   TriangleMesh ExtractTriangleMesh(int cell_stride = 1) const;
 
   int IntegratedFrames() const { return integrated_frames_; }
@@ -81,6 +82,9 @@ class TsdfFusion {
   // 中心差分梯度；指向自由空间（+TSDF 增大方向），构网/泊松时常取反作外法向。
   Eigen::Vector3f GradientAt(int ix, int iy, int iz) const;
   float SampleTsdf(const Eigen::Vector3f& world, float* weight_out = nullptr) const;
+  // 最近体素 RGB；无色体积或未观测返回 false。
+  bool SampleColor(const Eigen::Vector3f& world, Eigen::Vector3f& rgb) const;
+  void ColorizeMeshVertices(TriangleMesh& mesh) const;
   // 上一帧位姿下的模型顶点图（相机系）；invalid 处置 z<=0。
   void RaycastVertexMap(const Eigen::Matrix4d& camera_to_world,
                         int pixel_stride,
@@ -96,6 +100,10 @@ class TsdfFusion {
   Eigen::Vector3f origin_{0, 0, 0};
   std::vector<float> tsdf_;    // 截断符号距离，[-1,1]
   std::vector<float> weight_;  // 观测权重；0=未观测；上限在 Integrate 内钳到 64
+  // integrate_color 时分配；与 tsdf_ 等长，线性 RGB [0,1]
+  std::vector<float> color_r_;
+  std::vector<float> color_g_;
+  std::vector<float> color_b_;
   int integrated_frames_ = 0;
 };
 

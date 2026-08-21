@@ -261,8 +261,8 @@ ExtractOrientedPointCloud（米，带外法向）
 
 ## 9. 后续优化项：实时构网预览
 
-> 状态：**未做**，仅记录评估结论，供后续排期。  
-> 背景：当前已有实时点云预览；构网仅在扫描结束后执行。
+> 状态：**已接通**（`preview_mesh_every_n>0` → worker `ExtractTriangleMesh(cell_stride=2)` 上屏；live/bench 默认 6）。  
+> 背景：实时点云 + 低频粗网；扫完仍走精构网。
 
 ### 9.1 结论
 
@@ -302,17 +302,16 @@ ExtractOrientedPointCloud（米，带外法向）
 
 ## 10. 后续优化项：边扫边出有色点云
 
-> 状态：**未做**，仅记录方案档位，供后续排期。  
-> 背景：当前 UI 为假色——**橙**=融合表面、**青**=当前帧深度，不是相机 RGB。  
-> 配置预留：`fusion.integrate_color`（已读入，体积未存颜色，改了无效果）。
+> 状态：**已落地 A/B**：当前帧真彩反投影 + `integrate_color` 体积 RGB；Viewer/PLY 支持顶点色。  
+> 网格多视角贴图仍不做；顶点色由体积色采样。
 
 ### 10.1 现状
 
 | 显示 | 来源 | 颜色 |
 |------|------|------|
-| 橙点 | `ExtractPointCloud` | Viewer 写死橙色 |
-| 青点 | `BackProjectDepth` | Viewer 写死青色 |
-| 终稿网格 | Surface Nets / Poisson | 无贴图（本仓库刻意不做纹理） |
+| 融合点 | `ExtractPointCloud` | `integrate_color` 时顶点色，否则假色橙 |
+| 当前帧 | `BackProjectDepth` | 有 `frame.color` 时真彩，否则假色青 |
+| 网格 | Surface Nets / Poisson | 体积色采样顶点色；无多视角贴图 |
 
 ### 10.2 方案档位（若排期）
 

@@ -23,21 +23,33 @@ PointCloud BackProjectDepth(const FramePacket& frame,
                             double depth_scale,
                             int stride,
                             double max_depth) {
-  // 像素 (u,v) → 相机系点 (x,y,z) → 世界系 R*p+t。
+  // 像素 (u,v) → 相机系点 (x,y,z) → 世界系 R*p+t；有 color 则采样真彩。
   PointCloud cloud;
   const Eigen::Matrix3f R = camera_to_world.block<3, 3>(0, 0).cast<float>();
   const Eigen::Vector3f t = camera_to_world.block<3, 1>(0, 3).cast<float>();
   const float scale = static_cast<float>(depth_scale);
   const float z_max = static_cast<float>(std::max(0.2, max_depth));
   const int step = std::max(1, stride);
-  cloud.points.reserve(static_cast<size_t>(frame.depth.width * frame.depth.height) /
-                       static_cast<size_t>(step * step));
+  const size_t approx = static_cast<size_t>(frame.depth.width * frame.depth.height) /
+                        static_cast<size_t>(step * step);
+  cloud.points.reserve(approx);
+  const bool use_color = frame.color.width > 0 && frame.color.height > 0 &&
+                         frame.color.channels >= 3 &&
+                         frame.color.data.size() >=
+                             static_cast<size_t>(frame.color.width) *
+                                 frame.color.height * frame.color.channels;
+  if (use_color) cloud.colors.reserve(approx);
   const float fx = static_cast<float>(intrinsics.fx);
   const float fy = static_cast<float>(intrinsics.fy);
   const float cx = static_cast<float>(intrinsics.cx);
   const float cy = static_cast<float>(intrinsics.cy);
-  for (int v = 0; v < frame.depth.height; v += step) {
-    for (int u = 0; u < frame.depth.width; u += step) {
+  const int dw = frame.depth.width;
+  const int dh = frame.depth.height;
+  const int cw = frame.color.width;
+  const int ch = frame.color.height;
+  const int cc = frame.color.channels;
+  for (int v = 0; v < dh; v += step) {
+    for (int u = 0; u < dw; u += step) {
       const uint16_t d = frame.depth.At(u, v);
       if (!d) continue;
       const float z = static_cast<float>(d) / scale;
@@ -45,6 +57,15 @@ PointCloud BackProjectDepth(const FramePacket& frame,
       if (z < 0.05f || z > z_max) continue;
       Eigen::Vector3f pc((u - cx) / fx * z, (v - cy) / fy * z, z);
       cloud.points.push_back(R * pc + t);
+      if (use_color) {
+        const int cu = std::min(cw - 1, (u * cw) / std::max(1, dw));
+        const int cv = std::min(ch - 1, (v * ch) / std::max(1, dh));
+        const size_t idx =
+            (static_cast<size_t>(cv) * cw + static_cast<size_t>(cu)) * cc;
+        cloud.colors.emplace_back(frame.color.data[idx] / 255.f,
+                                  frame.color.data[idx + 1] / 255.f,
+                                  frame.color.data[idx + 2] / 255.f);
+      }
     }
   }
   return cloud;
@@ -265,17 +286,23 @@ void Viewer::DrawPoints() const {
     if (cloud.points.empty()) return;
     const size_t n = cloud.points.size();
     const size_t step = std::max<size_t>(1, n / std::max<size_t>(1, max_pts));
+    const bool per_vert = cloud.colors.size() == n;
     glPointSize(size);
-    glColor3f(r, g, b);
     glBegin(GL_POINTS);
     for (size_t i = 0; i < n; i += step) {
+      if (per_vert) {
+        const auto& c = cloud.colors[i];
+        glColor3f(c.x(), c.y(), c.z());
+      } else {
+        glColor3f(r, g, b);
+      }
       const auto& p = cloud.points[i];
       glVertex3f(p.x(), p.y(), p.z());
     }
     glEnd();
   };
 
-  // 橙：融合 TSDF 表面；青：当前帧深度（对照对齐）。
+  // 融合表面（假色橙 / 真彩）；当前帧（假色青 / 真彩）。
   draw_cloud(cloud_, 1.0f, 0.72f, 0.25f, 3.0f, 25000);
   draw_cloud(live_frame_cloud_, 0.25f, 0.95f, 0.95f, 2.0f, 12000);
 }
@@ -285,7 +312,8 @@ void Viewer::DrawMesh() const {
   glDisable(GL_CULL_FACE);
   glEnable(GL_POLYGON_OFFSET_FILL);
   glPolygonOffset(1.f, 1.f);
-  glColor3f(0.78f, 0.82f, 0.90f);
+  const bool per_vert =
+      mesh_.colors.size() == mesh_.vertices.size() && !mesh_.colors.empty();
   glBegin(GL_TRIANGLES);
   for (const auto& t : mesh_.triangles) {
     const auto& a = mesh_.vertices[t.x()];
@@ -293,12 +321,20 @@ void Viewer::DrawMesh() const {
     const auto& c = mesh_.vertices[t.z()];
     Eigen::Vector3f n = (b - a).cross(c - a);
     if (n.squaredNorm() > 1e-12f) n.normalize();
-    // 无光照：用朝向观察者的简单明暗，避免 GL_LIGHTING 在固定管线下发黑
     const float shade = 0.45f + 0.55f * std::abs(n.z());
-    glColor3f(0.55f * shade + 0.25f, 0.60f * shade + 0.25f, 0.70f * shade + 0.28f);
-    glVertex3f(a.x(), a.y(), a.z());
-    glVertex3f(b.x(), b.y(), b.z());
-    glVertex3f(c.x(), c.y(), c.z());
+    auto emit = [&](int vi, const Eigen::Vector3f& p) {
+      if (per_vert) {
+        const auto& col = mesh_.colors[static_cast<size_t>(vi)];
+        glColor3f(col.x() * shade, col.y() * shade, col.z() * shade);
+      } else {
+        glColor3f(0.55f * shade + 0.25f, 0.60f * shade + 0.25f,
+                  0.70f * shade + 0.28f);
+      }
+      glVertex3f(p.x(), p.y(), p.z());
+    };
+    emit(t.x(), a);
+    emit(t.y(), b);
+    emit(t.z(), c);
   }
   glEnd();
   glDisable(GL_POLYGON_OFFSET_FILL);
@@ -385,8 +421,18 @@ void Viewer::DrawHud() const {
     std::snprintf(buf, sizeof(buf), " cam(%.2f,%.2f,%.2f)", t.x(), t.y(), t.z());
     cam = buf;
   }
-  std::string title = "TSDF Live | " + std::string(mode) + cam + " | " + status_ +
-                      " | orange=fused cyan=frame mesh=final green=cam | C/F/V";
+  const bool fused_rgb = cloud_.colors.size() == cloud_.points.size() &&
+                         !cloud_.points.empty();
+  const bool frame_rgb = live_frame_cloud_.colors.size() ==
+                             live_frame_cloud_.points.size() &&
+                         !live_frame_cloud_.points.empty();
+  std::string legend = " | ";
+  legend += fused_rgb ? "rgb=fused" : "orange=fused";
+  legend += " ";
+  legend += frame_rgb ? "rgb=frame" : "cyan=frame";
+  legend += " mesh green=cam | C/F/V";
+  std::string title =
+      "TSDF Live | " + std::string(mode) + cam + " | " + status_ + legend;
   glfwSetWindowTitle(window_, title.c_str());
 }
 
